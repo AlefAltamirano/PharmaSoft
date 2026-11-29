@@ -1,6 +1,7 @@
 package pe.edu.upeu.PharmaBackckend.service.impl;
 
 import org.springframework.stereotype.Service;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.transaction.annotation.Transactional;
 import pe.edu.upeu.PharmaBackckend.dto.DetalleVentaRequestDTO;
 import pe.edu.upeu.PharmaBackckend.dto.DetalleVentaResponseDTO;
@@ -21,6 +22,7 @@ import pe.edu.upeu.PharmaBackckend.service.service.VentaService;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Comparator;
 @Service
 public class VentaServiceImpl implements VentaService {
     private final VentaRepository ventaRepository;
@@ -39,6 +41,7 @@ public class VentaServiceImpl implements VentaService {
 
     @Override
     @Transactional
+    @CacheEvict(cacheNames = "productos", allEntries = true)
     public VentaResponseDTO registrar(VentaRequestDTO request) {
         Cliente cliente = clienteRepository.findById(request.getClienteId())
                 .orElseThrow(() ->new RecursosNoEncontradosException("Cliente no encontrado con id: "+ request.getClienteId()));
@@ -54,8 +57,9 @@ public class VentaServiceImpl implements VentaService {
 
         BigDecimal total = BigDecimal.ZERO;
 
-        for (DetalleVentaRequestDTO item: request.getDetalles()) {
-            Producto producto = productoRepository.findById(item.getProductoId()).orElseThrow(() ->
+        for (DetalleVentaRequestDTO item: request.getDetalles().stream()
+                .sorted(Comparator.comparing(DetalleVentaRequestDTO::getProductoId)).toList()) {
+            Producto producto = productoRepository.buscarParaActualizar(item.getProductoId()).orElseThrow(() ->
                     new RecursosNoEncontradosException("Producto no encontrado con id: "+ item.getProductoId()));
 
             if (!Boolean.TRUE.equals(producto.getEstado())) {
@@ -87,6 +91,8 @@ public class VentaServiceImpl implements VentaService {
         venta.setTotal(total);
 
         Venta guardada =ventaRepository.save(venta);
+        org.slf4j.LoggerFactory.getLogger(VentaServiceImpl.class)
+                .info("Venta registrada id={} items={}", guardada.getId(), guardada.getDetalles().size());
 
         return convertirResponse(guardada);
     }
@@ -98,6 +104,26 @@ public class VentaServiceImpl implements VentaService {
         Venta venta = ventaRepository.findById(id).orElseThrow(() ->
                 new RecursosNoEncontradosException("Venta no encontrada con id: "+ id));
         return convertirResponse(venta);
+    }
+
+    @Override
+    @Transactional
+    @CacheEvict(cacheNames = "productos", allEntries = true)
+    public VentaResponseDTO anular(Long id) {
+        Venta venta = ventaRepository.buscarParaActualizar(id)
+                .orElseThrow(() -> new RecursosNoEncontradosException("Venta no encontrada con id: " + id));
+        if (venta.getEstado() != EstadoVenta.REGISTRADA) {
+            throw new ReglaNegocioException("La venta ya fue anulada");
+        }
+        venta.getDetalles().stream()
+                .sorted(Comparator.comparing(detalle -> detalle.getProducto().getId()))
+                .forEach(detalle -> {
+                    Producto producto = productoRepository.buscarParaActualizar(detalle.getProducto().getId())
+                            .orElseThrow(() -> new RecursosNoEncontradosException("Producto de la venta no encontrado"));
+                    producto.setStock(Math.addExact(producto.getStock(), detalle.getCantidad()));
+                });
+        venta.setEstado(EstadoVenta.ANULADA);
+        return convertirResponse(ventaRepository.save(venta));
     }
 
     @Override

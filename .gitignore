@@ -31,3 +31,12 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Configuración local y secretos
+.env
+.env.*
+!.env.example
+
+logs/
+evidence/
+*.pid
